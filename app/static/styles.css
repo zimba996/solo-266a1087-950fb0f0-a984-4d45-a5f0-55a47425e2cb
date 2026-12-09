@@ -168,9 +168,93 @@ pre.codeblock { padding: 10px 12px; overflow-x: auto; white-space: pre; margin: 
 .toast-warn { border-color: rgba(251,191,36,.55); }
 @keyframes toast-in { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
 
+/* --------------------------------------------------------------- 坏盘修复 */
+.card-repair {
+  border-color: rgba(34, 211, 238, .42);
+  background: linear-gradient(180deg, #13243a, var(--panel));
+  box-shadow: 0 0 0 1px rgba(34, 211, 238, .08), 0 10px 30px rgba(0,0,0,.18);
+}
+.repair-form { margin: 4px 0 10px; }
+.repair-fields { display: grid; grid-template-columns: 1fr 1fr 180px auto; gap: 12px; align-items: end; }
+.file-field, .seq-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.file-label { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.file-field input[type="file"] {
+  font-size: 12.5px; color: var(--muted); background: #0c1420;
+  border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; min-width: 0; width: 100%;
+}
+.file-field input[type="file"]::file-selector-button {
+  background: #334155; color: var(--text); border: 0; border-radius: 6px;
+  padding: 5px 12px; margin-right: 10px; font: inherit; font-weight: 600; cursor: pointer;
+}
+.file-field input[type="file"]::file-selector-button:hover { background: #3f4f66; }
+.seq-field input {
+  background: #0c1420; border: 1px solid var(--border); border-radius: 8px;
+  color: var(--text); padding: 9px 11px; font-size: 14px; font-family: var(--mono); width: 100%;
+}
+.seq-field input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(59,130,246,.2); }
+.btn-repair-submit { padding: 10px 18px; }
+.file-picked { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-picked-set { color: var(--ok); }
+.repair-samples { margin-top: 10px; font-size: 12px; line-height: 1.7; }
+
+.repair-result { margin-top: 6px; }
+.repair-ok, .repair-fail { border-radius: 10px; padding: 14px 16px; }
+.repair-ok { background: rgba(52,211,153,.08); border: 1px solid rgba(52,211,153,.38); }
+.repair-fail { background: rgba(248,113,113,.09); border: 1px solid rgba(248,113,113,.42); }
+.repair-ok-title { font-size: 15px; font-weight: 700; color: #c8f7e4; margin-bottom: 12px; }
+.repair-fail-head { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+.repair-problem-seq {
+  flex: 0 0 auto; text-align: center; background: rgba(248,113,113,.14);
+  border: 1px solid rgba(248,113,113,.5); border-radius: 10px; padding: 8px 16px; min-width: 104px;
+}
+.repair-problem-label { font-size: 11.5px; color: #fecaca; }
+.repair-problem-num { font-family: var(--mono); font-size: 30px; font-weight: 800; color: var(--danger); line-height: 1.15; }
+.repair-fail-msg { min-width: 240px; flex: 1; }
+.repair-fail-kind { font-weight: 700; color: #fecaca; font-size: 14px; margin-bottom: 4px; }
+.repair-fail-text { color: #fde2e2; font-size: 13px; }
+.repair-fail-note { margin-top: 10px; font-size: 12.5px; color: #f3c9c9; }
+.repair-diff-table { margin-top: 12px; background: rgba(12,20,32,.6); border-radius: 8px; }
+.repair-diff-table td { white-space: normal; word-break: break-all; max-width: 320px; }
+
+.repair-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+.repair-metric {
+  background: #0c1420; border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px;
+}
+.repair-metric-read { border-color: rgba(59,130,246,.45); }
+.repair-metric-write { border-color: rgba(52,211,153,.5); }
+.repair-metric-label { font-size: 12.5px; color: var(--muted); }
+.repair-metric-value { font-family: var(--mono); font-size: 26px; font-weight: 800; margin: 2px 0; }
+.repair-metric-read .repair-metric-value { color: var(--accent-2); }
+.repair-metric-write .repair-metric-value { color: var(--ok); }
+.repair-metric-sub { font-size: 11.5px; color: var(--muted); }
+
+.repair-actions { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 12px; }
+.btn-download { font-size: 15px; padding: 12px 22px; background: linear-gradient(135deg, #059669, #10b981); color: #04140d; font-weight: 800; }
+.btn-download:hover { filter: brightness(1.1); }
+.repair-steps { margin: 0; padding-left: 20px; color: var(--muted); font-size: 12.5px; flex: 1 1 320px; }
+.repair-steps li { margin: 2px 0; }
+.repair-replay-line { font-size: 13px; color: var(--text); margin-bottom: 10px; }
+.repair-active-no { color: var(--accent-2); font-weight: 700; }
+.repair-scans { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.repair-scan-chip {
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; min-width: 260px;
+}
+.repair-scan-name { font-size: 12.5px; font-weight: 700; }
+.repair-scan-detail { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.repair-src-wrap { max-height: 260px; border: 1px solid var(--border); border-radius: 8px; }
+.repair-src-table th { position: sticky; top: 0; z-index: 1; }
+.repair-complement-row { background: rgba(34,211,238,.06); }
+.repair-src-badge { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700; border: 1px solid var(--border); }
+.repair-src-badge.badge, .repair-src-badge.repair-src-both { background: #263449; color: var(--muted); }
+.repair-src-badge.repair-src-a { background: rgba(59,130,246,.18); color: #93c5fd; border-color: rgba(59,130,246,.45); }
+.repair-src-badge.repair-src-b { background: rgba(168,85,247,.16); color: #d8b4fe; border-color: rgba(168,85,247,.45); }
+.repair-yesno { font-size: 12px; color: var(--muted); }
+
 @media (max-width: 1080px) {
   .tiles { grid-template-columns: repeat(2, 1fr); }
   .grid { grid-template-columns: 1fr; }
+  .repair-fields { grid-template-columns: 1fr 1fr; }
+  .btn-repair-submit { grid-column: 1 / -1; }
 }
 @media (max-width: 640px) {
   .topbar { flex-direction: column; align-items: flex-start; }
@@ -178,4 +262,7 @@ pre.codeblock { padding: 10px 12px; overflow-x: auto; white-space: pre; margin: 
   .tiles { grid-template-columns: 1fr; }
   .q-grid { grid-template-columns: 1fr; }
   .layout { padding: 14px; }
+  .repair-fields { grid-template-columns: 1fr; }
+  .repair-metrics { grid-template-columns: 1fr; }
+  .repair-problem-seq { min-width: 84px; }
 }

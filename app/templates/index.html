@@ -50,6 +50,50 @@
     </div>
   </section>
 
+  <!-- 坏盘修复：双副本互补恢复 -->
+  <section class="card card-repair" id="repair-card" aria-label="坏盘双副本修复">
+    <h2>🛠 坏盘修复 · 两份旧 wal.log 互补恢复
+      <span class="muted">计件机坏盘后，维修员在本页上传该产线的两份副本</span>
+    </h2>
+    <p class="hint">
+      填写<b>最后一张成功回执的序号</b>，恢复档只重建 <code>1 … 该序号</code> 且逐号齐全的记录：
+      每个序号可取任一副本中的有效帧；副本里 CRC 校验失败的坏帧（中段帧头/长度完好，按长度跳过）
+      与截断的末帧会被自动绕过，由另一份副本互补。遇到 <b>缺号</b>、<b>同号有效记录内容不一致</b>
+      或 <b>回放错误</b>（如报件找不到所属班单）时，只指出<b>首个问题序号</b>，本次不出下载。
+      核对通过后生成干净的 <code>wal.log</code> 临时档；下载后放入<b>空数据卷</b>（容器挂载到
+      <code>/data</code>）启动，即可按原班号查产量与撤销结果、继续报件，重启后新报件仍在。
+    </p>
+    <form id="form-repair" class="repair-form">
+      <div class="repair-fields">
+        <label class="file-field">
+          <span class="file-label">副本 A <span class="muted">旧 wal.log（第一份）</span></span>
+          <input type="file" name="copy_a" id="repair-file-a" accept=".log,application/octet-stream,*/*" required>
+          <span class="file-picked mono" id="repair-picked-a">未选择文件</span>
+        </label>
+        <label class="file-field">
+          <span class="file-label">副本 B <span class="muted">旧 wal.log（第二份）</span></span>
+          <input type="file" name="copy_b" id="repair-file-b" accept=".log,application/octet-stream,*/*" required>
+          <span class="file-picked mono" id="repair-picked-b">未选择文件</span>
+        </label>
+        <label class="seq-field">
+          <span class="file-label">最后一张成功回执序号</span>
+          <input type="number" name="last_seq" id="repair-last-seq" min="1" step="1" inputmode="numeric" placeholder="如 12" required>
+        </label>
+        <button type="submit" class="btn btn-primary btn-repair-submit" id="repair-submit-btn">
+          核对双副本并生成恢复档
+        </button>
+      </div>
+    </form>
+    <div id="repair-result" class="repair-result">
+      <div class="empty">选择两份副本、填写末号后提交。修复只读取上传的副本并写临时文件，不改动当前服务正在使用的数据卷。</div>
+    </div>
+    <div class="repair-samples muted">
+      本地样例：<code>./samples/repair_demo.sh</code>（自动造「副本互补」与「末号冲突」两套副本，
+      实测下载装空卷 → 按原班号核对产量/撤销 → 续写 → 重启持久 → 冲突拒绝）；
+      Docker Compose 全流程末段也会执行远程修复核对：<code>./samples/docker_demo.sh</code>。
+    </div>
+  </section>
+
   <div class="grid">
     <!-- 左：操作 -->
     <div class="col-actions">
@@ -111,7 +155,10 @@
         <pre class="codeblock"># Docker Compose（推荐）
 ./samples/docker_demo.sh
 
-# 无 Docker 时：本机建 venv 跑同一套端到端复现
+# 坏盘修复：副本互补 + 末号冲突 + 装卷续写 + 冲突拒绝
+./samples/repair_demo.sh
+
+# 无 Docker 时：本机建 venv 跑同一套端到端复现（误换班/半写强退）
 ./samples/run_local.sh
 
 # 或仅对已启动的栈分步执行

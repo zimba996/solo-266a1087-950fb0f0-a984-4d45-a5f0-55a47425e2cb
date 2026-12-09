@@ -433,6 +433,214 @@
     }
   });
 
+  // --------------------------------------------------------------- 坏盘双副本修复
+  function repairKindLabel(kind) {
+    return ({
+      missing_seq: "缺号（两份副本都没有该序号的有效记录）",
+      content_conflict: "同号记录内容不一致（末号/同号冲突）",
+      replay_error: "回放错误（记录在原状态机上不成立）",
+      repair_error: "修复核对失败",
+      RepairInputError: "上传参数不合法",
+    })[kind] || kind || "修复核对失败";
+  }
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+  }
+
+  function renderRepairError(payload) {
+    const box = $("#repair-result");
+    box.className = "repair-result";
+    box.textContent = "";
+    const err = (payload && payload.error) || {};
+    const wrap = el("div", "repair-fail");
+
+    const head = el("div", "repair-fail-head");
+    if (err.first_problem_seq !== null && err.first_problem_seq !== undefined) {
+      const seqBox = el("div", "repair-problem-seq");
+      seqBox.appendChild(el("div", "repair-problem-label", "首个问题序号"));
+      seqBox.appendChild(el("div", "repair-problem-num", "#" + err.first_problem_seq));
+      head.appendChild(seqBox);
+    }
+    const msgBox = el("div", "repair-fail-msg");
+    msgBox.appendChild(el("div", "repair-fail-kind", "✖ 本次拒绝出下载：" + repairKindLabel(err.problem_kind || err.code)));
+    msgBox.appendChild(el("div", "repair-fail-text", err.message || "修复核对失败"));
+    head.appendChild(msgBox);
+    wrap.appendChild(head);
+
+    // 同号冲突时展示字段级差异，帮助维修员定位是哪一份副本被改坏。
+    const diffs = err.details && err.details.differences;
+    if (Array.isArray(diffs) && diffs.length) {
+      const table = el("table", "data-table repair-diff-table");
+      const thead = el("thead");
+      const trh = el("tr");
+      ["差异字段", "副本 A 内容", "副本 B 内容"].forEach((t) => trh.appendChild(el("th", null, t)));
+      thead.appendChild(trh);
+      table.appendChild(thead);
+      const tbody = el("tbody");
+      diffs.forEach((d) => {
+        const tr = el("tr");
+        tr.appendChild(el("td", "mono", String(d.field)));
+        tr.appendChild(el("td", "mono", JSON.stringify(d.copy_a)));
+        tr.appendChild(el("td", "mono", JSON.stringify(d.copy_b)));
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+    }
+
+    wrap.appendChild(el("div", "repair-fail-note",
+      "本次没有生成恢复档、也没有下载链接；请按上述序号检查副本损坏情况或向产线核对回执末号后重新提交。"));
+    box.appendChild(wrap);
+    toast("修复被拒绝：首个问题序号 " + (err.first_problem_seq ?? "—"), "err");
+  }
+
+  function renderRepairSuccess(data) {
+    const box = $("#repair-result");
+    box.className = "repair-result";
+    box.textContent = "";
+    const wrap = el("div", "repair-ok");
+
+    const title = el("div", "repair-ok-title",
+      "✔ 双副本核对通过：1–" + data.last_seq + " 号逐号齐全，已生成临时恢复档");
+    wrap.appendChild(title);
+
+    // 两项必备字节指标：两份副本累计读取 / 实际写入临时文件。
+    const metrics = el("div", "repair-metrics");
+    const mRead = el("div", "repair-metric repair-metric-read");
+    mRead.appendChild(el("div", "repair-metric-label", "本次从两份副本累计读取字节数"));
+    mRead.appendChild(el("div", "repair-metric-value", fmtBytes(data.read_bytes_total)));
+    mRead.appendChild(el("div", "repair-metric-sub mono",
+      "累计 " + fmtInt(data.read_bytes_total) + " B（副本 A " + fmtInt(data.read_bytes_a) +
+      " B ＋ 副本 B " + fmtInt(data.read_bytes_b) + " B）"));
+    const mWrite = el("div", "repair-metric repair-metric-write");
+    mWrite.appendChild(el("div", "repair-metric-label", "实际写入临时文件 wal.log 字节数"));
+    mWrite.appendChild(el("div", "repair-metric-value", fmtBytes(data.written_bytes)));
+    mWrite.appendChild(el("div", "repair-metric-sub mono",
+      "实际写入 " + fmtInt(data.written_bytes) + " B · " + data.frames_written +
+      " 帧（含帧头/JSON/CRC，已 fsync）· 临时文件 " + fmtInt(data.tmp_file_size) + " B"));
+    metrics.appendChild(mRead);
+    metrics.appendChild(mWrite);
+    wrap.appendChild(metrics);
+
+    // 下载 + 装卷步骤
+    const actions = el("div", "repair-actions");
+    const dl = el("a", "btn btn-primary btn-download");
+    dl.href = data.download_url;
+    dl.download = "wal.log";
+    dl.textContent = "⬇ 下载恢复档 wal.log";
+    actions.appendChild(dl);
+    const steps = el("ol", "repair-steps");
+    [
+      "下载得到的 wal.log 是标准帧格式、只含 1–" + data.last_seq + " 号；",
+      "把它放入一个空数据卷的根目录（容器内挂载点 /data/wal.log），启动本服务；",
+      "页面按原班号查产量与撤销合并结果；当前可继续报件，新序号从 " + (data.last_seq + 1) + " 开始；",
+      "重启后新报件仍在（WAL 为唯一事实源）。",
+    ].forEach((t) => steps.appendChild(el("li", null, t)));
+    actions.appendChild(steps);
+    wrap.appendChild(actions);
+
+    // 回放校验摘要
+    const rp = data.replay || {};
+    const rpLine = el("div", "repair-replay-line");
+    rpLine.innerHTML = "";
+    rpLine.appendChild(document.createTextNode("回放校验通过：状态序号 " + fmtInt(rp.seq) +
+      " · 当前班 "));
+    rpLine.appendChild(el("span", "mono repair-active-no", rp.active || "—"));
+    rpLine.appendChild(document.createTextNode(" · 班单 " + (rp.shift_count || 0) +
+      " 张 · 换班分界 " + (rp.boundary_count || 0) + " 条 · 撤销合并 " + (rp.merge_count || 0) + " 条"));
+    wrap.appendChild(rpLine);
+
+    // 每份副本的扫描诊断
+    const scans = el("div", "repair-scans");
+    [["A", data.scan_a], ["B", data.scan_b]].forEach(([label, sc]) => {
+      const chip = el("div", "repair-scan-chip");
+      chip.appendChild(el("div", "repair-scan-name", "副本 " + label + "（" + (sc.size_bytes || 0) + " B）"));
+      const detail = el("div", "repair-scan-detail mono");
+      detail.textContent = "有效帧 " + (sc.valid_frame_count || 0) +
+        " · CRC 坏帧 " + (sc.bad_crc_frame_count || 0) +
+        " · 截断末帧尾部 " + (sc.truncated_tail_bytes || 0) + " B" +
+        (sc.resync_count ? " · 魔数重同步 " + sc.resync_count + " 次" : "");
+      chip.appendChild(detail);
+      scans.appendChild(chip);
+    });
+    wrap.appendChild(scans);
+
+    // 逐号来源表（互补情况一目了然）
+    const tableWrap = el("div", "table-wrap repair-src-wrap");
+    const table = el("table", "data-table repair-src-table");
+    const thead = el("thead");
+    const trh = el("tr");
+    ["WAL 序号", "记录类型", "选用来源", "副本 A", "副本 B"].forEach((t) => trh.appendChild(el("th", null, t)));
+    thead.appendChild(trh);
+    table.appendChild(thead);
+    const tbody = el("tbody");
+    (data.sources || []).forEach((s) => {
+      const tr = el("tr");
+      if (s.source !== "both") tr.className = "repair-complement-row";
+      tr.appendChild(el("td", "num mono", String(s.seq)));
+      tr.appendChild(el("td", "mono", s.type || "—"));
+      const srcTd = el("td");
+      const srcBadge = el("span", "repair-src-badge repair-src-" + s.source,
+        s.source === "both" ? "两份一致" : (s.source === "a" ? "仅副本 A" : "仅副本 B"));
+      srcTd.appendChild(srcBadge);
+      tr.appendChild(srcTd);
+      tr.appendChild(el("td", "repair-yesno", s.in_copy_a ? "✓ 有效" : "— 不可用"));
+      tr.appendChild(el("td", "repair-yesno", s.in_copy_b ? "✓ 有效" : "— 不可用"));
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    wrap.appendChild(tableWrap);
+
+    box.appendChild(wrap);
+    toast("恢复档已生成：读取 " + fmtBytes(data.read_bytes_total) +
+      "，写入临时文件 " + fmtBytes(data.written_bytes), "ok");
+  }
+
+  const repairForm = $("#form-repair");
+  if (repairForm) {
+    ["a", "b"].forEach((k) => {
+      const input = $("#repair-file-" + k);
+      const picked = $("#repair-picked-" + k);
+      input.addEventListener("change", () => {
+        const f = input.files && input.files[0];
+        picked.textContent = f ? (f.name + "（" + fmtInt(f.size) + " B）") : "未选择文件";
+        picked.classList.toggle("file-picked-set", !!f);
+      });
+    });
+
+    repairForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const btn = $("#repair-submit-btn");
+      const oldText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "正在逐号核对两份副本…";
+      const box = $("#repair-result");
+      box.className = "repair-result";
+      box.innerHTML = '<div class="empty">正在扫描两份副本、逐号互补并回放校验，请稍候…</div>';
+      try {
+        const fd = new FormData(repairForm);
+        const resp = await fetch("/api/repair/recover", { method: "POST", body: fd });
+        let data = null;
+        try { data = await resp.json(); } catch (e) { /* 非 JSON */ }
+        if (!resp.ok || (data && data.ok === false)) {
+          renderRepairError(data || { error: { message: "修复请求失败 HTTP " + resp.status } });
+        } else {
+          renderRepairSuccess(data);
+        }
+      } catch (e) {
+        renderRepairError({ error: { code: "NetworkError", message: "无法连接服务：" + e.message } });
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    });
+  }
+
   // 给操作表单声明 api 路径
   $("#form-open").dataset.api = "/api/open";
   $("#form-change").dataset.api = "/api/change";

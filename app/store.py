@@ -84,6 +84,97 @@ def fresh_state() -> dict[str, Any]:
     }
 
 
+def apply_record(st: dict[str, Any], rec: dict[str, Any]) -> None:
+    """把一条 WAL 记录应用到状态字典。
+
+    ``Store`` 启动恢复 / 追加后回放，以及坏盘双副本修复时的“回放校验”
+    （``app.repair``）共用这一份状态机语义，保证修复档装卷后的行为与
+    原线完全一致。引用不存在班单等完整性错误直接抛 :class:`StoreError`。
+    """
+    rtype = rec.get("type")
+    seq = int(rec.get("seq", 0))
+
+    if rtype == "OPEN":
+        no = rec["shift_no"]
+        if no not in st["shifts"]:
+            st["shifts"][no] = {
+                "shift_no": no,
+                "opened_at": rec.get("ts"),
+                "note": rec.get("note", ""),
+                "total": 0,
+                "pieces": [],
+                "merged_into": None,
+                "merge_id": None,
+            }
+        st["active"] = no
+
+    elif rtype == "CHANGE":
+        bid = rec["id"]
+        frm, to = rec["from_shift"], rec["to_shift"]
+        if bid not in st["boundaries"]:
+            st["boundaries"][bid] = {
+                "id": bid,
+                "from_shift": frm,
+                "to_shift": to,
+                "ts": rec.get("ts"),
+                "seq": seq,
+                "note": rec.get("note", ""),
+            }
+        if to not in st["shifts"]:
+            st["shifts"][to] = {
+                "shift_no": to,
+                "opened_at": rec.get("ts"),
+                "note": rec.get("note", ""),
+                "total": 0,
+                "pieces": [],
+                "merged_into": None,
+                "merge_id": None,
+            }
+        st["active"] = to
+
+    elif rtype == "PIECE":
+        no = rec["shift_no"]
+        shift = st["shifts"].get(no)
+        if shift is None:
+            # WAL 引用了不存在的班单属于完整性错误，不应静默吞掉。
+            raise StoreError(f"WAL 记录引用了不存在的班号: {no}")
+        shift["pieces"].append({
+            "seq": seq,
+            "qty": int(rec["qty"]),
+            "ref": rec.get("ref"),
+            "ts": rec.get("ts"),
+        })
+        shift["total"] += int(rec["qty"])
+
+    elif rtype == "MERGE":
+        mid = rec["id"]
+        if mid in st["merges"]:
+            # 重复回放同一条合并（理论上不会重复写，恢复路径仍保持幂等）。
+            pass
+        else:
+            front, back = rec["front"], rec["back"]
+            if front not in st["shifts"] or back not in st["shifts"]:
+                raise StoreError("MERGE 记录引用了不存在的班号")
+            st["merges"][mid] = {
+                "id": mid,
+                "boundary_id": rec["boundary_id"],
+                "front": front,
+                "back": back,
+                "ts": rec.get("ts"),
+                "seq": seq,
+            }
+            st["shifts"][back]["merged_into"] = front
+            st["shifts"][back]["merge_id"] = mid
+            # 若被合并的正是当前班（撤销的是最新一次换班），当前班回落到前班。
+            if st["active"] == back:
+                st["active"] = front
+    else:
+        raise StoreError(f"未知 WAL 记录类型: {rtype}")
+
+    if seq > st["seq"]:
+        st["seq"] = seq
+
+
 class Store:
     def __init__(self, data_dir: str, *, fault_injection: bool = False):
         self.data_dir = os.path.abspath(data_dir)
@@ -109,89 +200,7 @@ class Store:
     # ------------------------------------------------------------------
     def _apply(self, rec: dict[str, Any]) -> None:
         """把一条已确认（或恢复出的有效）记录应用到内存状态。幂等。"""
-        st = self.state
-        rtype = rec.get("type")
-        seq = int(rec.get("seq", 0))
-
-        if rtype == "OPEN":
-            no = rec["shift_no"]
-            if no not in st["shifts"]:
-                st["shifts"][no] = {
-                    "shift_no": no,
-                    "opened_at": rec.get("ts"),
-                    "note": rec.get("note", ""),
-                    "total": 0,
-                    "pieces": [],
-                    "merged_into": None,
-                    "merge_id": None,
-                }
-            st["active"] = no
-
-        elif rtype == "CHANGE":
-            bid = rec["id"]
-            frm, to = rec["from_shift"], rec["to_shift"]
-            if bid not in st["boundaries"]:
-                st["boundaries"][bid] = {
-                    "id": bid,
-                    "from_shift": frm,
-                    "to_shift": to,
-                    "ts": rec.get("ts"),
-                    "seq": seq,
-                    "note": rec.get("note", ""),
-                }
-            if to not in st["shifts"]:
-                st["shifts"][to] = {
-                    "shift_no": to,
-                    "opened_at": rec.get("ts"),
-                    "note": rec.get("note", ""),
-                    "total": 0,
-                    "pieces": [],
-                    "merged_into": None,
-                    "merge_id": None,
-                }
-            st["active"] = to
-
-        elif rtype == "PIECE":
-            no = rec["shift_no"]
-            shift = st["shifts"].get(no)
-            if shift is None:
-                # WAL 引用了不存在的班单属于完整性错误，不应静默吞掉。
-                raise StoreError(f"WAL 记录引用了不存在的班号: {no}")
-            shift["pieces"].append({
-                "seq": seq,
-                "qty": int(rec["qty"]),
-                "ref": rec.get("ref"),
-                "ts": rec.get("ts"),
-            })
-            shift["total"] += int(rec["qty"])
-
-        elif rtype == "MERGE":
-            mid = rec["id"]
-            if mid in st["merges"]:
-                # 重复回放同一条合并（理论上不会重复写，恢复路径仍保持幂等）。
-                pass
-            else:
-                front, back = rec["front"], rec["back"]
-                if front not in st["shifts"] or back not in st["shifts"]:
-                    raise StoreError("MERGE 记录引用了不存在的班号")
-                st["merges"][mid] = {
-                    "id": mid,
-                    "boundary_id": rec["boundary_id"],
-                    "front": front,
-                    "back": back,
-                    "ts": rec.get("ts"),
-                    "seq": seq,
-                }
-                st["shifts"][back]["merged_into"] = front
-                st["shifts"][back]["merge_id"] = mid
-                # 若被合并的正是当前班（撤销的是最新一次换班），当前班回落到前班。
-                if st["active"] == back:
-                    st["active"] = front
-        else:
-            raise StoreError(f"未知 WAL 记录类型: {rtype}")
-
-        if seq > st["seq"]:
-            st["seq"] = seq
+        apply_record(self.state, rec)
 
     def _append_confirmed(self, rec: dict[str, Any], label: str) -> int:
         """编码 -> 写 WAL -> fsync（在 WalLog 内）-> 记录字节流水。调用方持锁。"""

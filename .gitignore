@@ -7,3 +7,6 @@ data/
 .sample-run/
 *.log
 .DS_Store
+# 随样例交付的坏盘修复副本（合成 PWAL 样例，需要留在工作树/版本中）
+!samples/repair-fixtures/
+!samples/repair-fixtures/*.log
